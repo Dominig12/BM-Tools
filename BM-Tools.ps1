@@ -1,8 +1,8 @@
 # Windows PowerShell 5.1 / PowerShell 7. No .NET SDK required.
 [CmdletBinding()]
 param(
-    [ValidateSet('Update','Check','Start')][string]$Mode='Update',
-    [string]$Root=(Join-Path $PSScriptRoot 'InterceptorTGUI'),
+    [ValidateSet('Update','Check','Start','ResolveRoot')][string]$Mode='Update',
+    [string]$Root,
     [string]$Interfaces,
     [ValidateRange(1024,65535)][int]$Port=5000,
     [switch]$EnableActions,
@@ -13,6 +13,19 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitOperatingSystem) { throw 'Windows x64 is required.' }
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+# Resolve the default after parameter binding; Windows PowerShell 5.1 can
+# expose an empty PSScriptRoot when evaluating parameter defaults.
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    $scriptDirectory=$PSScriptRoot
+    if ([string]::IsNullOrWhiteSpace($scriptDirectory) -and $PSCommandPath) {
+        $scriptDirectory=[IO.Path]::GetDirectoryName($PSCommandPath)
+    }
+    if ([string]::IsNullOrWhiteSpace($scriptDirectory) -and $MyInvocation.MyCommand.Path) {
+        $scriptDirectory=[IO.Path]::GetDirectoryName($MyInvocation.MyCommand.Path)
+    }
+    if ([string]::IsNullOrWhiteSpace($scriptDirectory)) { throw 'Cannot determine the bootstrap script directory. Specify -Root explicitly.' }
+    $Root=Join-Path $scriptDirectory 'InterceptorTGUI'
+}
 $Root=[IO.Path]::GetFullPath($Root).TrimEnd('\')
 if ($Root -eq [IO.Path]::GetPathRoot($Root+'\').TrimEnd('\')) { throw 'Use a dedicated installation directory.' }
 function Assert-Regular([string]$path) {
@@ -24,6 +37,7 @@ function Assert-Regular([string]$path) {
     }
 }
 Assert-Regular $Root
+if ($Mode -eq 'ResolveRoot') { Write-Output $Root; return }
 $settings=Join-Path $Root 'app/data/settings.json'
 $manifest=Join-Path $Root 'app/release-manifest.json'
 function Launch {

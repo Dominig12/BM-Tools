@@ -23,6 +23,9 @@ jobs:
           $tokens=$null; $errors=$null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'BM-Tools.ps1'),[ref]$tokens,[ref]$errors)
           if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Execute bootstrap path smoke test in both PowerShell editions
+        shell: pwsh
+        run: ./tests/bootstrap-path.test.ps1
       - name: Package
         shell: pwsh
         run: |
