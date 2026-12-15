@@ -54,7 +54,11 @@ if ($names -notcontains $name -or $names -notcontains "$name.sha256") { throw 'R
 $installed=$null
 if (Test-Path -LiteralPath $manifest -PathType Leaf) { $installed=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version }
 Write-Host "InterceptorTGUI: installed=$installed available=$version"
-if ($Mode -eq 'Check') { return }
+if ($Mode -eq 'Check') {
+    if ([version]$version -lt [version]'1.0.18') { Write-Warning 'The Services dashboard requires InterceptorTGUI 1.0.18 or newer.' }
+    return
+}
+if ([version]$version -lt [version]'1.0.18') { throw 'No stable InterceptorTGUI release with the Services dashboard is published yet (requires 1.0.18+).' }
 if ($installed -and [version]$installed -ge [version]$version) { Write-Host 'Already current.'; if($Start){Launch}; return }
 if (Get-Process -Name InterceptorTGUI,Interceptor.Recorder -ErrorAction SilentlyContinue) { throw 'Stop InterceptorTGUI and close its tray first. Then run Update.cmd.' }
 $fresh=!(Test-Path -LiteralPath $settings -PathType Leaf)
