@@ -56,10 +56,49 @@ function Launch {
     }
     Write-Warning "Dashboard not ready. Check the host console and open $url manually."
 }
+function Invoke-WithRetry([scriptblock]$Operation,[string]$Label,[int]$Attempts=3) {
+    for ($i=1;$i -le $Attempts;$i++) {
+        try { return (& $Operation) }
+        catch {
+            if ($i -eq $Attempts) { throw "$Label failed after $Attempts attempts: $($_.Exception.Message)" }
+            Write-Warning "$Label failed (attempt $i/$Attempts). Retrying."
+            Start-Sleep -Seconds (2*$i)
+        }
+    }
+}
+function Receive-File([string]$Uri,[string]$Path,[int]$Timeout) {
+    Invoke-WithRetry {
+        if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+        Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $Path -TimeoutSec $Timeout -ErrorAction Stop
+    } "Download $([IO.Path]::GetFileName($Path))"
+}
+function Receive-Installer([string]$Repo,[string]$Tag,[string]$Path) {
+    if ($Repo -cne 'Dominig12/InterceptorTGUI' -or $Tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Unexpected installer source.' }
+    $api="https://api.github.com/repos/$Repo/contents/tools/install.ps1?ref=$Tag"
+    try {
+        Invoke-WithRetry {
+            $file=Invoke-RestMethod -Uri $api -Headers @{'User-Agent'='BM-Tools-bootstrap';Accept='application/vnd.github+json'} -TimeoutSec 30 -ErrorAction Stop
+            if ($file.encoding -ne 'base64' -or $file.path -cne 'tools/install.ps1' -or !$file.content -or $file.sha -notmatch '^[a-f0-9]{40}$') { throw 'Invalid GitHub installer response.' }
+            $bytes=[Convert]::FromBase64String($file.content)
+            if ($bytes.Length -ne $file.size -or $bytes.Length -gt 262144) { throw 'Invalid installer size.' }
+            # GitHub contents API uses Git blob SHA-1, not a file-only hash.
+            $prefix=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)"+[char]0)
+            $sha=[Security.Cryptography.SHA1]::Create()
+            try { $actual=[BitConverter]::ToString($sha.ComputeHash([byte[]]($prefix+$bytes))).Replace('-','').ToLowerInvariant() }
+            finally { $sha.Dispose() }
+            if ($actual -cne $file.sha) { throw 'Installer Git blob checksum mismatch.' }
+            [IO.File]::WriteAllBytes($Path,$bytes)
+        } 'GitHub API installer download'
+    } catch {
+        Write-Warning 'GitHub API installer unavailable; trying the raw tagged source.'
+        Receive-File "https://raw.githubusercontent.com/$Repo/$Tag/tools/install.ps1" $Path 30
+    }
+}
+
 if ($Mode -eq 'Start') { Launch; return }
 $headers=@{'User-Agent'='BM-Tools-bootstrap';Accept='application/vnd.github+json'}
 $repo='Dominig12/InterceptorTGUI'
-$release=Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -TimeoutSec 60
+$release=Invoke-WithRetry { Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -TimeoutSec 30 -ErrorAction Stop } "GitHub release metadata"
 if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'No supported stable InterceptorTGUI release.' }
 $version=$Matches[1]
 $name="InterceptorTGUI-$version-win-x64.zip"
@@ -131,14 +170,14 @@ try {
     $zip=Join-Path $stage $name
     $sum="$zip.sha256"
     $url="https://github.com/$repo/releases/download/$($release.tag_name)/$name"
-    Invoke-WebRequest -UseBasicParsing -Uri ($url+'.sha256') -OutFile $sum -TimeoutSec 60
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 600
+    Receive-File ($url+'.sha256') $sum 60
+    Receive-File $url $zip 600
     $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     $parts=@((Get-Content -LiteralPath $sum -Raw).Trim() -split '\s+')
     if ($parts.Count -ne 2 -or $parts[0] -ne $hash -or $parts[1] -cne $name) { throw 'SHA-256 verification failed.' }
     if ($fresh) {
         $installer=Join-Path $stage 'install.ps1'
-        Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/$repo/$($release.tag_name)/tools/install.ps1" -OutFile $installer -TimeoutSec 60
+        Receive-Installer $repo $release.tag_name $installer
         New-Item -ItemType Directory -Path $Root -Force | Out-Null
         Push-Location $Root
         try { & $installer -Interfaces $Interfaces -Port $Port -EnableActions:$EnableActions -ImportLegacyKeys:$ImportLegacyKeys -ArchivePath $zip -ChecksumPath $sum }
