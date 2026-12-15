@@ -1,0 +1,59 @@
+name: Validate bootstrap and publish release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell 5.1 script
+        shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'BM-Tools.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Parse PowerShell 7 script
+        shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'BM-Tools.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path BM-Tools.ps1,Install.cmd,Update.cmd,Start.cmd,Check.cmd,README.md -DestinationPath BM-Tools-win-x64.zip
+          $hash=(Get-FileHash BM-Tools-win-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  BM-Tools-win-x64.zip" | Set-Content BM-Tools-win-x64.zip.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BM-Tools-win-x64
+          path: |
+            BM-Tools-win-x64.zip
+            BM-Tools-win-x64.zip.sha256
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BM-Tools-win-x64
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check BM-Tools-win-x64.zip.sha256
+          tag="v1.0.${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$tag" BM-Tools-win-x64.zip BM-Tools-win-x64.zip.sha256 --target "$GITHUB_SHA" --generate-notes

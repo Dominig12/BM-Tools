@@ -1,0 +1,96 @@
+# Windows PowerShell 5.1 / PowerShell 7. No .NET SDK required.
+[CmdletBinding()]
+param(
+    [ValidateSet('Update','Check','Start')][string]$Mode='Update',
+    [string]$Root=(Join-Path $PSScriptRoot 'InterceptorTGUI'),
+    [string]$Interfaces,
+    [ValidateRange(1024,65535)][int]$Port=5000,
+    [switch]$EnableActions,
+    [switch]$ImportLegacyKeys,
+    [switch]$Start
+)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitOperatingSystem) { throw 'Windows x64 is required.' }
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+$Root=[IO.Path]::GetFullPath($Root).TrimEnd('\')
+if ($Root -eq [IO.Path]::GetPathRoot($Root+'\').TrimEnd('\')) { throw 'Use a dedicated installation directory.' }
+function Assert-Regular([string]$path) {
+    $p=[IO.Path]::GetFullPath($path)
+    while ($p) {
+        $item=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Reparse point: $p" }
+        $p=Split-Path -Parent $p
+    }
+}
+Assert-Regular $Root
+$settings=Join-Path $Root 'app/data/settings.json'
+$manifest=Join-Path $Root 'app/release-manifest.json'
+function Launch {
+    if (!(Test-Path -LiteralPath $settings -PathType Leaf)) { throw 'Install InterceptorTGUI first.' }
+    $config=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+    $url="http://127.0.0.1:$($config.port)/"
+    if (!(Get-Process -Name InterceptorTGUI -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath (Join-Path $Root 'Start.cmd') -WorkingDirectory $Root
+    }
+    for ($i=0;$i -lt 30;$i++) {
+        try {
+            $r=Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 2
+            if ($r.StatusCode -eq 200 -and $r.Content -match 'Interceptor') { Start-Process $url; return }
+        } catch {}
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Warning "Dashboard not ready. Check the host console and open $url manually."
+}
+if ($Mode -eq 'Start') { Launch; return }
+$headers=@{'User-Agent'='BM-Tools-bootstrap';Accept='application/vnd.github+json'}
+$repo='Dominig12/InterceptorTGUI'
+$release=Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -TimeoutSec 60
+if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'No supported stable InterceptorTGUI release.' }
+$version=$Matches[1]
+$name="InterceptorTGUI-$version-win-x64.zip"
+$names=@($release.assets | ForEach-Object {$_.name})
+if ($names -notcontains $name -or $names -notcontains "$name.sha256") { throw 'Release package or checksum missing.' }
+$installed=$null
+if (Test-Path -LiteralPath $manifest -PathType Leaf) { $installed=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version }
+Write-Host "InterceptorTGUI: installed=$installed available=$version"
+if ($Mode -eq 'Check') { return }
+if ($installed -and [version]$installed -ge [version]$version) { Write-Host 'Already current.'; if($Start){Launch}; return }
+if (Get-Process -Name InterceptorTGUI,Interceptor.Recorder -ErrorAction SilentlyContinue) { throw 'Stop InterceptorTGUI and close its tray first. Then run Update.cmd.' }
+$fresh=!(Test-Path -LiteralPath $settings -PathType Leaf)
+if ($fresh) {
+    if ($installed -or ((Test-Path -LiteralPath $Root) -and @(Get-ChildItem -LiteralPath $Root -Force).Count)) { throw 'Existing incomplete or unmanaged installation. Use a new dedicated directory or recover the old installation.' }
+    if (!$Interfaces) {
+        Write-Host 'Only enable interfaces explicitly authorized by the server operator.'
+        Write-Host 'Examples: Gps,Telesci,ArcadeTetris,NtosTetris,ProblemComputer,ChemDispenser'
+        $Interfaces=Read-Host 'Comma-separated authorized interfaces'
+        if (!$Interfaces.Trim()) { throw 'Explicit authorization required.' }
+        if (!$EnableActions) { $EnableActions=(Read-Host 'Enable authorized action access? [y/N]') -eq 'y' }
+    }
+} elseif ($Interfaces -or $EnableActions -or $ImportLegacyKeys) {
+    throw 'Existing settings are preserved. Change authorization using the InterceptorTGUI settings UI.'
+}
+$stage=Join-Path ([IO.Path]::GetTempPath()) ('BM-Tools-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    $zip=Join-Path $stage $name
+    $sum="$zip.sha256"
+    $url="https://github.com/$repo/releases/download/$($release.tag_name)/$name"
+    Invoke-WebRequest -UseBasicParsing -Uri ($url+'.sha256') -OutFile $sum -TimeoutSec 60
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 600
+    $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $parts=@((Get-Content -LiteralPath $sum -Raw).Trim() -split '\s+')
+    if ($parts.Count -ne 2 -or $parts[0] -ne $hash -or $parts[1] -cne $name) { throw 'SHA-256 verification failed.' }
+    if ($fresh) {
+        $installer=Join-Path $stage 'install.ps1'
+        Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/$repo/$($release.tag_name)/tools/install.ps1" -OutFile $installer -TimeoutSec 60
+        New-Item -ItemType Directory -Path $Root -Force | Out-Null
+        Push-Location $Root
+        try { & $installer -Interfaces $Interfaces -Port $Port -EnableActions:$EnableActions -ImportLegacyKeys:$ImportLegacyKeys -ArchivePath $zip -ChecksumPath $sum }
+        finally { Pop-Location }
+    } else {
+        & (Join-Path $Root 'app/update.ps1') -ArchivePath $zip -ChecksumPath $sum
+    }
+} finally { Remove-Item -LiteralPath $stage -Recurse -Force }
+Write-Host 'Host ready. Open Services in the dashboard to install or update all tools.'
+if ($Start) { Launch }
