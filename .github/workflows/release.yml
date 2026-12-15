@@ -26,6 +26,12 @@ jobs:
       - name: Execute bootstrap path smoke test in both PowerShell editions
         shell: pwsh
         run: ./tests/bootstrap-path.test.ps1
+      - name: Test access prompts in Windows PowerShell
+        shell: powershell
+        run: ./tests/access-prompt.test.ps1
+      - name: Test access prompts in PowerShell 7
+        shell: pwsh
+        run: ./tests/access-prompt.test.ps1
       - name: Package
         shell: pwsh
         run: |

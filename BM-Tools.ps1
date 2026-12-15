@@ -75,15 +75,52 @@ if ($Mode -eq 'Check') {
 if ([version]$version -lt [version]'1.0.18') { throw 'No stable InterceptorTGUI release with the Services dashboard is published yet (requires 1.0.18+).' }
 if ($installed -and [version]$installed -ge [version]$version) { Write-Host 'Already current.'; if($Start){Launch}; return }
 if (Get-Process -Name InterceptorTGUI,Interceptor.Recorder -ErrorAction SilentlyContinue) { throw 'Stop InterceptorTGUI and close its tray first. Then run Update.cmd.' }
+function Request-InterfaceAccess([bool]$ActionsRequested) {
+    $choices=@(
+        @{Name='Gps';Label='GPS tracking'},
+        @{Name='Telesci';Label='Telescience'},
+        @{Name='ArcadeTetris';Label='Arcade Tetris'},
+        @{Name='NtosTetris';Label='NTOS Tetris'},
+        @{Name='ProblemComputer';Label='Problem Computer'},
+        @{Name='ChemDispenser';Label='Chemistry dispenser'}
+    )
+    Write-Host ''
+    Write-Host 'Select only interfaces explicitly authorized by the server operator.'
+    Write-Host 'Enter numbers separated by commas. Enter alone cancels.'
+    for ($i=0;$i -lt $choices.Count;$i++) {
+        Write-Host ('  {0}. {1} ({2})' -f ($i+1),$choices[$i].Label,$choices[$i].Name)
+    }
+    while ($true) {
+        $answer=Read-Host 'Select interfaces'
+        if ([string]::IsNullOrWhiteSpace($answer)) { return $null }
+        $parts=@($answer.Split(',') | ForEach-Object {$_.Trim()})
+        if (@($parts | Where-Object { $_ -notmatch '^[1-6]$' }).Count -ne 0) {
+            Write-Host 'Invalid selection. Use numbers 1-6 separated by commas.' -ForegroundColor Yellow
+            continue
+        }
+        $names=@($parts | Select-Object -Unique | ForEach-Object {$choices[([int]$_)-1].Name})
+        Write-Host ('Selected: '+($names -join ', '))
+        $confirm=Read-Host 'Confirm you have permission to access these interfaces? [y/N]'
+        if ($confirm -notmatch '^(y|yes)$') {
+            Write-Host 'Selection not authorized. Choose again or press Enter to cancel.'
+            continue
+        }
+        $actions=$ActionsRequested
+        if (!$actions) {
+            $actions=(Read-Host 'Also enable authorized action access (write/control)? [y/N]') -match '^(y|yes)$'
+        }
+        return [pscustomobject]@{Interfaces=($names -join ',');EnableActions=[bool]$actions}
+    }
+}
+
 $fresh=!(Test-Path -LiteralPath $settings -PathType Leaf)
 if ($fresh) {
     if ($installed -or ((Test-Path -LiteralPath $Root) -and @(Get-ChildItem -LiteralPath $Root -Force).Count)) { throw 'Existing incomplete or unmanaged installation. Use a new dedicated directory or recover the old installation.' }
-    if (!$Interfaces) {
-        Write-Host 'Only enable interfaces explicitly authorized by the server operator.'
-        Write-Host 'Examples: Gps,Telesci,ArcadeTetris,NtosTetris,ProblemComputer,ChemDispenser'
-        $Interfaces=Read-Host 'Comma-separated authorized interfaces'
-        if (!$Interfaces.Trim()) { throw 'Explicit authorization required.' }
-        if (!$EnableActions) { $EnableActions=(Read-Host 'Enable authorized action access? [y/N]') -eq 'y' }
+    if ([string]::IsNullOrWhiteSpace($Interfaces)) {
+        $access=Request-InterfaceAccess $EnableActions.IsPresent
+        if ($null -eq $access) { Write-Host 'Installation cancelled. No permissions changed.'; return }
+        $Interfaces=$access.Interfaces
+        $EnableActions=$access.EnableActions
     }
 } elseif ($Interfaces -or $EnableActions -or $ImportLegacyKeys) {
     throw 'Existing settings are preserved. Change authorization using the InterceptorTGUI settings UI.'
